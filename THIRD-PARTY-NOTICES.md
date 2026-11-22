@@ -49,6 +49,11 @@ Each vendored file carries the same provenance header and is otherwise changed o
    [szhnet/kcp-netty#15](https://github.com/szhnet/kcp-netty/issues/15), "抛了KcpException，必须要
    断开连接吗"), retargeted at the kernel that now sits underneath. Covered by
    `src/smokeTest/java/smoke/KcpSmoke.java`, which feeds junk straight into a session.
+7. **Zero-length PUSH segments are null-safe on receive.** Upstream represents their payload as a
+   null `ByteBuf`, but `peekSize()`, `mergeRecv()`, `recv()` and `ReadTask` dereference it and the
+   session layer closes on the resulting NPE. The receive path now treats null data as zero bytes,
+   recycles the segment, and delivers no application buffer. Covered by the explicit zero-length control in
+   `src/smokeTest/java/smoke/KcpRebindSmoke.java` (issue #23).
 
 The vendored kernel is covered by `src/smokeTest/java/smoke/KernelSmoke.java`, which drives the
 state machine over an in-memory wire without any Netty channel.

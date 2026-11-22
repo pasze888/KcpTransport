@@ -274,6 +274,11 @@ public class Kcp implements IKcp {
     }
 
 
+    // KcpTransport: a zero-length PUSH has no allocated data buffer; treat it as zero bytes.
+    private static int readableBytes(ByteBuf data) {
+        return data == null ? 0 : data.readableBytes();
+    }
+
     @Override
     public ByteBuf mergeRecv() {
         if (rcvQueue.isEmpty()) {
@@ -293,7 +298,7 @@ public class Kcp implements IKcp {
         int len = 0;
         for (Iterator<Segment> itr = rcvQueueItr.rewind(); itr.hasNext(); ) {
             Segment seg = itr.next();
-            len += seg.data.readableBytes();
+            len += readableBytes(seg.data);
             int fragment = seg.frg;
             itr.remove();
 
@@ -309,7 +314,9 @@ public class Kcp implements IKcp {
                 }
                 byteBuf = byteBufAllocator.ioBuffer(len);
             }
-            byteBuf.writeBytes(seg.data);
+            if (seg.data != null) {
+                byteBuf.writeBytes(seg.data);
+            }
             seg.recycle(true);
             if (fragment == 0) {
                 break;
@@ -356,8 +363,10 @@ public class Kcp implements IKcp {
         int len = 0;
         for (Iterator<Segment> itr = rcvQueueItr.rewind(); itr.hasNext(); ) {
             Segment seg = itr.next();
-            len += seg.data.readableBytes();
-            bufList.add(seg.data);
+            len += readableBytes(seg.data);
+            if (seg.data != null) {
+                bufList.add(seg.data);
+            }
 
             int fragment = seg.frg;
 
@@ -367,7 +376,7 @@ public class Kcp implements IKcp {
             }
 
             itr.remove();
-            seg.recycle(false);
+            seg.recycle(seg.data == null);
 
             if (fragment == 0) {
                 break;
@@ -403,7 +412,7 @@ public class Kcp implements IKcp {
         Segment seg = rcvQueue.peek();
         //第一个包是一条应用层消息的最后一个分包？一条消息只有一个包的情况？
         if (seg.frg == 0) {
-            return seg.data.readableBytes();
+            return readableBytes(seg.data);
         }
         //接收队列长度小于应用层消息分包数量？接收队列空间不够用于接收完整的一个消息？
         if (rcvQueue.size() < seg.frg + 1) { // Some segments have not arrived yet
@@ -413,7 +422,7 @@ public class Kcp implements IKcp {
         int len = 0;
         for (Iterator<Segment> itr = rcvQueueItr.rewind(); itr.hasNext(); ) {
             Segment s = itr.next();
-            len += s.data.readableBytes();
+            len += readableBytes(s.data);
             if (s.frg == 0) {
                 break;
             }

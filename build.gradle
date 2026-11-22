@@ -210,10 +210,19 @@ tasks.register('smokeRebind', JavaExec) {
     timeout = Duration.ofSeconds(90)
 }
 
+// 会话判定是纯数据策略：逐行验证判定矩阵，并把建新的确排在关旧之前（#24）。
+tasks.register('smokePolicy', JavaExec) {
+    group = 'verification'
+    description = 'Smoke test: pure session-routing decision matrix and ordered action plans'
+    classpath = sourceSets.smokeTest.runtimeClasspath
+    mainClass = 'smoke.PolicySmoke'
+    timeout = Duration.ofSeconds(60)
+}
+
 // 挂进 check。不挂的话 `gradlew build`（CI 就是这么跑的）永远不会执行它们，绿勾只证明编译通过。
 tasks.named('check') {
     dependsOn 'smokeKcp', 'smokeAddressPrefix', 'smokeClientConnection', 'smokeConcurrency',
-            'smokeHandshake', 'smokeFailureSemantics', 'smokeKernel', 'smokeRebind'
+            'smokeHandshake', 'smokeFailureSemantics', 'smokeKernel', 'smokeRebind', 'smokePolicy'
 }
 
 dependencies {

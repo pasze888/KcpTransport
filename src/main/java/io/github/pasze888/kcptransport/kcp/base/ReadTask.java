@@ -72,8 +72,11 @@ public class ReadTask implements ITask {
             } else {
                 while (ukcp.canRecv()) {
                     ByteBuf recvBuf = ukcp.mergeReceive();
-                    readBytes += recvBuf.readableBytes();
-                    readByteBuf(recvBuf, current, ukcp);
+                    // KcpTransport: a zero-length PUSH is consumed without an application buffer.
+                    if (recvBuf != null) {
+                        readBytes += recvBuf.readableBytes();
+                        readByteBuf(recvBuf, current, ukcp);
+                    }
                 }
             }
             //判断写事件

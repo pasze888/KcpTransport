@@ -33,12 +33,8 @@ public final class KernelSmoke {
     private static final int MAX_STEPS = 400;
     private static final long STEP_MS = 10;
 
-    /** Standard KCP header, as every implementation on the wire agrees on it. */
-    private static final int HEADER_SIZE = 24;
-    /** IKCP_CMD_PUSH from the KCP spec (0x51); ACK is 82. */
-    private static final int CMD_PUSH = 81;
     private static final int MTU = 1400;
-    private static final int MSS = MTU - HEADER_SIZE;
+    private static final int MSS = MTU - KcpSegment.HEADER_SIZE;
 
     public static void main(String[] args) {
         roundTrip();
@@ -255,7 +251,7 @@ public final class KernelSmoke {
         second.update(System.currentTimeMillis());
         ByteBuf corrupted = Unpooled.copiedBuffer(again.queue.peek());
         try {
-            corrupted.setByte(corrupted.readerIndex() + 4, CMD_PUSH + 1);
+            corrupted.setByte(corrupted.readerIndex() + 4, KcpSegment.CMD_PUSH + 1);
             boolean rejected = false;
             try {
                 assertStandardHeader(corrupted, 0, segments - 1);
@@ -282,32 +278,24 @@ public final class KernelSmoke {
      * is not the standard header.
      */
     private static void assertStandardHeader(ByteBuf datagram, int expectedSn, int expectedFrg) {
-        int at = datagram.readerIndex();
         int total = datagram.readableBytes();
-        if (total < HEADER_SIZE) {
+        if (total < KcpSegment.HEADER_SIZE) {
             throw new AssertionError("FAIL: datagram shorter than the 24-byte header: " + total);
         }
-        long conv = datagram.getUnsignedIntLE(at);
-        int cmd = datagram.getUnsignedByte(at + 4);
-        int frg = datagram.getUnsignedByte(at + 5);
-        int wnd = datagram.getUnsignedShortLE(at + 6);
-        long ts = datagram.getUnsignedIntLE(at + 8);
-        long sn = datagram.getUnsignedIntLE(at + 12);
-        long una = datagram.getUnsignedIntLE(at + 16);
-        int payloadLen = datagram.getUnsignedShortLE(at + 20);
+        KcpSegment.Header header = KcpSegment.parse(datagram);
 
-        assertField(conv == (CONV_A & 0xFFFFFFFFL), "conv@0", conv);
-        assertField(cmd == CMD_PUSH, "cmd@4 (IKCP_CMD_PUSH)", cmd);
-        assertField(frg == expectedFrg, "frg@5 (fragment index, the last one is 0)", frg);
-        assertField(wnd > 0, "wnd@6 (free receive slots)", wnd);
+        assertField(header.conv() == (CONV_A & 0xFFFFFFFFL), "conv@0", header.conv());
+        assertField(header.cmd() == KcpSegment.CMD_PUSH, "cmd@4 (IKCP_CMD_PUSH)", header.cmd());
+        assertField(header.frg() == expectedFrg, "frg@5 (fragment index, the last one is 0)", header.frg());
+        assertField(header.wnd() > 0, "wnd@6 (free receive slots)", header.wnd());
         // The vendored kernel stamps segments with milliseconds since its own construction, not
         // with the caller's clock, so right after construction this has to be a small number --
         // an absolute epoch would not fit.
-        assertField(ts < 10_000, "ts@8 (ms since the kernel's clock origin)", ts);
-        assertField(sn == expectedSn, "sn@12 (segment number)", sn);
-        assertField(expectedSn != 0 || una == 0, "una@16 (next expected segment)", una);
-        assertField(payloadLen == total - HEADER_SIZE,
-                "len@20 (payload length; nothing may follow the payload)", payloadLen);
+        assertField(header.ts() < 10_000, "ts@8 (ms since the kernel's clock origin)", header.ts());
+        assertField(header.sn() == expectedSn, "sn@12 (segment number)", header.sn());
+        assertField(expectedSn != 0 || header.una() == 0, "una@16 (next expected segment)", header.una());
+        assertField(header.len() == total - KcpSegment.HEADER_SIZE,
+                "len@20 (payload length; nothing may follow the payload)", header.len());
     }
 
     private static void assertField(boolean condition, String field, long actual) {

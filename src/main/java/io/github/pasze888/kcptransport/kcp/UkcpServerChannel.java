@@ -325,48 +325,47 @@ public final class UkcpServerChannel extends AbstractNioMessageChannel
         InetSocketAddress remoteAddress = packet.remoteAddress();
         UkcpServerChildChannel childCh = childChannelMap.get(remoteAddress);
 
-        if (childCh == null) {
-            // A new session has to start with a first segment (sn == 0); anything else from an
-            // unknown peer is somebody else's traffic or a probe. Its conv is adopted from this
-            // datagram: java-kcp has no autoSetConv, and its input() rejects a foreign conv.
-            if (content.readableBytes() < KCP_HEADER_SIZE
-                    || content.getIntLE(content.readerIndex() + Kcp.IKCP_SN_OFFSET) != 0) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Dropping datagram from an unknown peer: not a first segment. remoteAddress={}",
-                            remoteAddress);
-                }
+        // KcpTransport: parse the header once, then execute the pure policy's ordered plan (#24).
+        boolean completeHeader = content.readableBytes() >= KCP_HEADER_SIZE;
+        int conv = completeHeader ? content.getIntLE(content.readerIndex() + KCP_CONV_OFFSET) : 0;
+        int sn = completeHeader ? content.getIntLE(content.readerIndex() + Kcp.IKCP_SN_OFFSET) : 0;
+        DatagramFact fact = new DatagramFact(completeHeader, conv, sn, childCh != null,
+                childCh != null ? childCh.conv() : 0, childCh != null && childCh.isActive());
+        UkcpServerChildChannel stale = childCh;
+
+        for (SessionAction action : SessionRouting.plan(fact)) {
+            if (action instanceof SessionAction.Drop drop) {
+                logDrop(drop, remoteAddress, conv);
                 return;
-            }
-            childCh = createChildChannel(remoteAddress, content.getIntLE(content.readerIndex() + KCP_CONV_OFFSET));
-        } else if (!childCh.isActive()) {
-            return;
-        } else if (content.readableBytes() >= KCP_HEADER_SIZE) {
-            // The address is known, but the conv is not the one this session has: this is a new
-            // conversation on the same ip:port, not this session. Only a first segment says so --
-            // a later segment with a foreign conv is not ours, and it is dropped here (the kernel
-            // would reject it with -4 anyway, but it never has to see it).
-            int conv = content.getIntLE(content.readerIndex() + KCP_CONV_OFFSET);
-            if (conv != childCh.conv()) {
-                if (content.getIntLE(content.readerIndex() + Kcp.IKCP_SN_OFFSET) != 0) {
-                    if (log.isDebugEnabled()) {
-                        log.debug("Dropping datagram with a foreign conv from a known peer:"
-                                + " not a first segment. remoteAddress={}, conv={}", remoteAddress, conv);
-                    }
-                    return;
-                }
-                // The old session goes away and a new one takes the address. The new session is
-                // built first: it publishes itself under this address at once, so the peer never
-                // finds no session and the count never shows two. The old one's close lands on
-                // its own event loop and removes itself by value, so it cannot evict the new one.
-                UkcpServerChildChannel stale = childCh;
-                childCh = createChildChannel(remoteAddress, conv);
+            } else if (action instanceof SessionAction.Create create) {
+                // Create publishes the new session before CloseStale runs. The old session's
+                // asynchronous close removes itself by value, so it cannot evict the new one.
+                childCh = createChildChannel(remoteAddress, create.conv());
+            } else if (action instanceof SessionAction.CloseStale) {
                 stale.close();
+            } else if (action instanceof SessionAction.Feed) {
+                // ReadTask releases this reference after feeding the kernel; UkcpPacket releases
+                // its own reference in the caller.
+                childCh.kcpRead(content.retain());
             }
         }
+    }
 
-        // The session takes the buffer over (ReadTask releases it after feeding the kernel), so
-        // hand it a reference of its own and let UkcpPacket release its own in the caller.
-        childCh.kcpRead(content.retain());
+    private void logDrop(SessionAction.Drop drop, InetSocketAddress remoteAddress, int conv) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        switch (drop.reason()) {
+            case NotFirstSegmentFromUnknownPeer -> log.debug(
+                    "Dropping datagram from an unknown peer: not a first segment. remoteAddress={}",
+                    remoteAddress);
+            case NotFirstSegmentWithForeignConv -> log.debug(
+                    "Dropping datagram with a foreign conv from a known peer:"
+                            + " not a first segment. remoteAddress={}, conv={}", remoteAddress, conv);
+            case SessionClosing -> {
+                // The pre-policy dispatch dropped closing sessions silently; keep that behavior.
+            }
+        }
     }
 
     // ---- IChannelManager: the session layer's view of this table ------------------------------

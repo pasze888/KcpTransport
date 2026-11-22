@@ -5,7 +5,6 @@ import io.github.pasze888.kcptransport.kcp.base.Ukcp;
 import io.netty.channel.Channel;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.channels.DatagramChannel;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -27,29 +26,19 @@ import java.util.List;
  * than by a second client, because a client negotiates its own conv and its own segment numbers,
  * and these controls have to pin both.
  *
- * <p>The payload of every segment is one byte that reads as a frame length of 127. It cannot be
- * empty: the vendored kernel builds a segment without a buffer for a zero-length payload
- * (Kcp.createSegment leaves the segment data null and the read path dereferences it), and the
- * session is torn down. It cannot be a valid Minecraft frame either, so it is one byte that
- * reads as a frame length of 127: the frame decoder waits for the rest of a frame that never
- * comes, which leaves the session alone instead of failing it.
+ * <p>Routing controls use a one-byte payload that reads as a frame length of 127. It is not a
+ * valid Minecraft frame, so the frame decoder waits for the rest of a frame that never comes and
+ * leaves the session alone. Issue #23 has its own explicit zero-length PUSH control; ordinary
+ * segments keep this payload so they exercise routing without depending on Minecraft decoding.
  */
 public final class KcpRebindSmoke {
-
-    /** conv(4) cmd(1) frg(1) wnd(2) ts(4) sn(4) una(4) len(4). */
-    private static final int KCP_OVERHEAD = 24;
-    private static final int SN_OFFSET = 12;
-    private static final byte CMD_PUSH = 81;
-    private static final byte CMD_ACK = 82;
 
     /**
      * The payload every segment carries.
      *
-     * <p>It cannot be empty: the kernel builds a segment without a buffer for a zero-length
-     * payload, and the read path then trips over it and tears the session down. It cannot be a
-     * valid Minecraft frame either, so it is one byte that reads as a frame length of 127: the
-     * frame decoder waits for the rest of a frame that never comes, which leaves the session
-     * alone instead of failing it.
+     * <p>One byte reads as a frame length of 127, so the frame decoder waits for the rest of a
+     * frame that never comes and leaves the session alone. The explicit zero-length control for
+     * issue #23 is the exception; it guards the kernel's null-data receive path directly.
      */
     private static final byte[] PAYLOAD = {0x7F};
 
@@ -64,6 +53,7 @@ public final class KcpRebindSmoke {
         p1DistinctConvsGetTheirOwnSession(failures);
         n2UnknownConvNonFirstSegmentIsDropped(failures);
         knownAddressControls(failures);
+        zeroLengthPushDoesNotCloseSession(failures);
         n6AddressTableGrowsToThreeAndDrainsToZero(failures);
         if (!failures.isEmpty()) {
             throw new AssertionError("FAIL: " + failures.size() + " control(s) failed:\n  "
@@ -340,6 +330,46 @@ public final class KcpRebindSmoke {
     }
 
     /**
+     * Issue #23: a zero-length PUSH is a valid datagram, not a reason to tear down the session.
+     * The normal segments on either side prove that the same session remains usable.
+     */
+    private static void zeroLengthPushDoesNotCloseSession(List<String> failures) throws Exception {
+        try (DualStackServer server = DualStackServer.start()) {
+            InetSocketAddress serverAddress = new InetSocketAddress("127.0.0.1", server.port());
+            int conv = CONV_LIVE;
+            try (DatagramChannel peer = bind()) {
+                peer.send(push(conv, 0, PAYLOAD), serverAddress);
+                if (!awaitAckSn(peer, 3000, 0)) {
+                    fail(failures, "Z1", "the server did not establish the session to probe");
+                    return;
+                }
+                Ukcp session = awaitSession(server, conv);
+                if (session == null) {
+                    fail(failures, "Z1", "the session table does not hold conv " + conv);
+                    return;
+                }
+
+                peer.send(push(conv, 1, new byte[0]), serverAddress);
+                if (!awaitAckSn(peer, 3000, 1)) {
+                    fail(failures, "Z1", "the zero-length PUSH was not acknowledged");
+                    return;
+                }
+                peer.send(push(conv, 2, PAYLOAD), serverAddress);
+                if (!awaitAckSn(peer, 3000, 2)) {
+                    fail(failures, "Z1", "the session did not survive the zero-length PUSH");
+                    return;
+                }
+                Collection<Ukcp> all = sessions(server);
+                if (all.size() != 1 || !all.contains(session) || !session.isActive()) {
+                    fail(failures, "Z1", "the zero-length PUSH closed or replaced the session");
+                    return;
+                }
+                pass("Z1", "the same active session acknowledged traffic after a zero-length PUSH");
+            }
+        }
+    }
+
+    /**
      * N6: the address table grows to three sessions and drains back to zero when the parent
      * channel closes.
      *
@@ -583,8 +613,8 @@ public final class KcpRebindSmoke {
                 continue;
             }
             buf.flip();
-            if (buf.remaining() >= KCP_OVERHEAD && buf.get(4) == CMD_ACK) {
-                return buf.order(ByteOrder.LITTLE_ENDIAN).getInt(SN_OFFSET);
+            if (KcpSegment.isAck(buf)) {
+                return KcpSegment.sn(buf);
             }
             // Window probes and anything else are noise for this assertion.
         }
@@ -603,8 +633,8 @@ public final class KcpRebindSmoke {
                 continue;
             }
             buf.flip();
-            if (buf.remaining() >= KCP_OVERHEAD && buf.get(4) == CMD_ACK
-                    && buf.order(ByteOrder.LITTLE_ENDIAN).getInt(SN_OFFSET) == expectedSn) {
+            if (KcpSegment.isAck(buf)
+                    && KcpSegment.sn(buf) == expectedSn) {
                 return true;
             }
         }
@@ -612,18 +642,7 @@ public final class KcpRebindSmoke {
     }
 
     private static ByteBuffer push(int conv, int sn, byte[] payload) {
-        ByteBuffer buf = ByteBuffer.allocate(KCP_OVERHEAD + payload.length).order(ByteOrder.LITTLE_ENDIAN);
-        buf.putInt(conv);
-        buf.put(CMD_PUSH);
-        buf.put((byte) 0);
-        buf.putShort((short) 128);
-        buf.putInt((int) (System.currentTimeMillis() & 0xFFFFFFFFL));
-        buf.putInt(sn);
-        buf.putInt(0);
-        buf.putInt(payload.length);
-        buf.put(payload);
-        buf.flip();
-        return buf;
+        return KcpSegment.push(conv, sn, payload);
     }
 
     private KcpRebindSmoke() {
