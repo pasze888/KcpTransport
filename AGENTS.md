@@ -17,4 +17,4 @@ The five canonical triage roles use their default label strings. See `docs/agent
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
+Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`. Goals and non-goals: `GOALS.md`.

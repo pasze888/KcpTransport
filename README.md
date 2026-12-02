@@ -44,6 +44,7 @@ MC 自己的包通常远小于这个数字，只有整合包里极端的自定�
 - 前缀为什么必须在 DNS 之前剥掉：[ADR-0003](docs/adr/0003-address-prefix-opt-in.md)
 - 底座与会话亲和：[ADR-0007](docs/adr/0007-switch-base-to-java-kcp.md)、[ADR-0008](docs/adr/0008-per-session-event-loop.md)
 - 换网络为什么掉线、为什么不做会话迁移：[ADR-0009](docs/adr/0009-rollback-session-migration.md)
+- 这个项目要达成什么、不做什么：[GOALS.md](GOALS.md)
 - 术语：[GLOSSARY.md](GLOSSARY.md)
 
 构建与验证需要 JDK 25：`./gradlew check` 会跑全部冒烟用例。
