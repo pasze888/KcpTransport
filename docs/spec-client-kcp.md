@@ -1,6 +1,6 @@
 # 规格：客户端 KCP 连接（地址前缀 opt-in）
 
-状态：ready-for-agent（tracker = GitHub Issues，见文末链接）
+状态：已实现（2026-12-02 关闭；tracker = GitHub Issues，见文末链接）。落地证据：`docs/verification/issue-18-kcp-prefix-join.md` 与 CI run 46846110815 的八个冒烟。
 依赖决策：ADR-0001 内嵌源码、ADR-0002 零适配层、ADR-0003 前缀 opt-in
 词汇：本规格使用 KcpTransport/GLOSSARY.md 的语言（字节流通道／双栈监听／地址前缀／前缀剥离／会话号／单帧上限／快速失败／静默关闭／内嵌）
 
