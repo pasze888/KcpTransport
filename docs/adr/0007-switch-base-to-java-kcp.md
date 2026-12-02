@@ -20,5 +20,5 @@ ADR-0006 横向复核九家实现后维持内嵌 kcp-netty，判据是「底座�
 - 不搬 `kcp-fec`：CRC32/FEC/ackMask 一律不开，线上仍是标准 24 字节头。ADR-0006 的这条结论与「拿 kcp-go 当第三方参照对端」的做法都不变。
 - `jctools-core` 没有带进来（`Ukcp` 用 `MpscLinkedQueue`，改成了 Netty 自己的 `PlatformDependent.newMpscQueue()`，同一份合同，无需新依赖）。
 - **#11 的 Netty 4.2 移植不作废**：那次改动全在 channel 层（`AbstractChannel`/`IoEventLoop`），两家的 `Kcp.java` 只碰 `ByteBuf`/`Allocator`/`Recycler`。
-- **单帧上限反而收紧了**：java-kcp 的 255 片判定是无条件的（`base/Kcp.java:486`，原文注释 "Maybe don't need the conditon in stream mode"），而旧底座只在消息模式下生效——流模式这一条较旧底座是**倒退**。流模式本身作者也自标「可能有bug还未测试」（`KcpConfig.java:52-59`）。ADR-0006 欠的两件零件继续欠着。
+- **单帧上限反而收紧了**：java-kcp 的 255 片判定是无条件的（`base/Kcp.java` 的 `if (count > 255)`，原文注释 "Maybe don't need the conditon in stream mode"），而旧底座只在消息模式下生效——流模式这一条较旧底座是**倒退**。流模式本身作者也自标「可能有bug还未测试」（`base/KcpConfig.java` 的 `stream` 字段注释）。ADR-0006 欠的两件零件继续欠着。
 - 旧底座的 14 个文件（约 4400 行）连同内部分叉 marker 已随 #16 删除，靠 git 历史找回；不保留双实现开关。仓库里只剩 `kcp.base` 一套状态机。

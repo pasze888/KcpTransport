@@ -46,4 +46,5 @@ JDK 21 上 `DatagramChannel.setOption(StandardSocketOptions.SO_REUSEPORT, true)`
 ## 出处
 
 - 各实现仓库与关键文件均已只读克隆到 `/tmp/kcpcmp/`（java-kcp、kcp-netty-szhnet、kcp-netty-l42111996）与 `/tmp/photon_kcp/`；临时目录不保证存活，结论以上表的行号引用为准。
-- 我们的实现位置：`src/main/java/io/github/pasze888/kcptransport/kcp/`（内嵌，14 处 `KcpTransport:` marker，`grep -rn "KcpTransport:" src/` 为准）。
+- 我们的实现位置：`src/main/java/io/github/pasze888/kcptransport/kcp/`（内嵌；分叉处数不写死，以 `grep -rn "KcpTransport:" src/` 为准）。
+- **表中 `kcp/Kcp.java`、`kcp/Ukcp.java` 的行号指向 #16 之前的 kcp-netty 树，那批文件已删除。** 现底座是 `kcp/base/` 下的 java-kcp，行号与结论的对应当以 [ADR-0007](../adr/0007-switch-base-to-java-kcp.md) 及其注释为准。

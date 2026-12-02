@@ -14,7 +14,7 @@
 
 - **保留双索引，给迁移加 `sn` 门槛**：加一道闸要写一个测试、养一条分支，而伪造面没消失——`sn` 同样是攻击者可填的字段。否决。
 - **保留双索引，但把会话绑到 IP 而不是 ip:port**：能挡住跨 IP 的抢夺，代价是同一 NAT 后面的两个客户端被视为同一来源，把「撞号才出事」降级成「同一出口就出事」。仍然要靠会话号路由，仍然要靠客户端填的号码做查找键。否决。
-- **只删迁移，不补「同端口换号重连」**：改动最小，但会留下一个永久卡死：同一 ip:port 换了 conv 发首包时，地址命中即喂内核，内核按包头 conv 校验不符返回 `-4`（`kcp/base/Kcp.java:727-729`），包被丢而会话不重建，客户端只能等 30 秒读超时。这条是 #22 的**必补项**，与回退是同一次改动。否决。
+- **只删迁移，不补「同端口换号重连」**：改动最小，但会留下一个永久卡死：同一 ip:port 换了 conv 发首包时，地址命中即喂内核，内核按包头 conv 校验不符返回 `-4`（`kcp/base/Kcp.java` 的 `if (conv != this.conv) return -4;`），包被丢而会话不重建，客户端只能等 30 秒读超时。这条是 #22 的**必补项**，与回退是同一次改动。否决。
 - **单一地址表 + 补「同端口换号重连」（选定）**：路由键退回唯一的远端地址，地址不变即快路径；地址命中但包头 conv 与会话 conv 不一致、且 `sn == 0` 时，关旧建新。与 kcp-go `sess.go:1187-1199` 同构。
 
 ## Consequences
@@ -24,9 +24,18 @@
 - **共享可变状态回到一条。** 父 `UkcpServerChannel` 只剩一张 `ConcurrentHashMap`，跨 loop 的写只剩「child 在自己的 loop 上关表」这一处；每个会话的远端地址字段也不再有写方，因此升成 `final`——票面写的是「去掉 `volatile`」，`final` 比「去掉 `volatile`」更准：没有写方就不该允许写，编译期就锁住。ADR-0008 的「全部共享可变状态」清单就此缩回它原本的一条。
 - **ADR-0008 的三条实现约束全部作废，其中第 3 条是反转。** 当初写的是「`remoteAddress()` 不能返回 `super.remoteAddress()`，因为 `AbstractChannel` 缓存首值」。迁移取消后地址不再移动，缓存即正确值，覆写改回 `return (InetSocketAddress) super.remoteAddress();`（与同类的 `localAddress()` 同形；不能整段删掉，`UkcpChannel` 声明的是 `InetSocketAddress` 返回类型）。第 2 条「删表按 value 不按 key」不再是被迫的时序补丁，而是对并发关闭的普通防御，保留。
 - **conv 本身不动。** 回退的是「用 conv 路由」，不是 conv：线上 24 字节头、`createChildChannel` 的 conv 参数、`UkcpServerChildChannel.conv()` 全部保留，内核仍按包头 conv 校验（不符返回 `-4`），**不同来源**的多会话隔离仍依赖它。边界要说清：同一 ip:port 上的两个 conv 不是「共存」，而是「后来者重建」——所以「靠 conv 在同一个 UDP 端口上分开多条连接」只对不同的 ip:port 成立（`smokeRebind` 的 P1 用的就是两个端口）。
-- **机检负控。** `./gradlew smokeRebind` 从「证明迁移」翻转为「证明不迁移」，**七**个控制固定下来：①变端口不迁移（新端口收不到 ACK、会话数与会话实例都不变）；②多会话按各自 conv 独立建立（两个来源、两条会话）；③陌生 conv 的非首包仍被丢弃；④同地址同 conv 的普通包不重建（同一实例）；⑤同地址新 conv 的非首包被丢弃（不建不毁）；⑥同地址新 conv 的首包重建会话；⑦三个会话把地址表填到 3，关掉父通道后清空到 0。`verifyNoSettlingWindow` 随之退役——它守的是「迁移不许长冷却期」，迁移没了，这条守护没有对象。
+- **机检负控。** `./gradlew smokeRebind` 从「证明迁移」翻转为「证明不迁移」，**七**个路由控制固定下来：①变端口不迁移（新端口收不到 ACK、会话数与会话实例都不变）；②多会话按各自 conv 独立建立（两个来源、两条会话）；③陌生 conv 的非首包仍被丢弃；④同地址同 conv 的普通包不重建（同一实例）；⑤同地址新 conv 的非首包被丢弃（不建不毁）；⑥同地址新 conv 的首包重建会话；⑦三个会话把地址表填到 3，关掉父通道后清空到 0。`verifyNoSettlingWindow` 随之退役——它守的是「迁移不许长冷却期」，迁移没了，这条守护没有对象。（2026-12-02 追加：`smokeRebind` 后来多了一条 `Z1`，那是 #23 的零长 PUSH 控制，不属于上面这七条路由判定。）
 
-  第 ⑦ 条走的是父通道 `doClose` 遍历关子会话这条真实路径。**「旧会话 30 秒内被 `ReadTimeoutHandler(30)` 关闭后移除」只有散文，没有机检**：内核的 dead-link 检查被注释掉（内嵌 `Kcp.java` 里那行 `//if (segment.xmit >= deadLink)`），静默对端永远不会被服务端察觉，所以「关掉客户端等它自己消失」在这个代码库里不可观测。要机检它得起真实 MC 客户端——这一条留给实机验证，不假装冒烟覆盖了。
+  第 ⑦ 条走的是父通道 `doClose` 遍历关子会话这条真实路径。**「旧会话 30 秒内被 `ReadTimeoutHandler(30)` 关闭后移除」不成立。** 这句此前只有散文没有机检，2026-12-02 用 Netty 4.2.16 的 `EmbeddedChannel` 按 `ConnectionPipeline` 的真实 handler 顺序（timeout → splitter → flow，30 秒）实测：`IdleStateHandler` 在 `channelRead` 置 `reading = true`，只在 `channelReadComplete` 清它并刷新 `lastReadTime`；`reading` 为 true 期间空闲任务直接跳过计时。服务端子管道只 `fireChannelRead` 不 `fireChannelReadComplete`（`UkcpServerChildChannel.handleReceive`），于是**第一条投递进管道的应用消息就把读超时永久冻住**：
+
+  | 子管道收到的流量 | 45 秒后 |
+  | --- | --- |
+  | 完全没有 `channelRead`（只有 ACK） | 已关闭 |
+  | 一条不构成完整帧的消息 | 仍 open |
+  | 一条完整帧，再静默 600 秒 | 仍 open |
+  | 一条消息 **加** `channelReadComplete` | 已关闭 |
+
+  客户端相反：`UkcpClientUdpChannel.read()` 每批之后对共享的 `UkcpClientChannel` 管道 `fireChannelReadComplete`，所以客户端超时有效（`smokeFailureSemantics` 的 1991ms 就是它）。结论：玩家会话只要投递过一条应用消息，本仓库就没有任何机制回收它——内核不查死链、读超时被冻住、child 自己的定时器只驱动 `update`/`flush`。这是**已知缺陷**，修法（补 `fireChannelReadComplete`，或在 child 定时器上按 `Ukcp#getLastReceiveTime()` 判空闲）见 THIRD-PARTY-NOTICES.md 同名小节；不要再用「30 秒读超时收场」描述它。
 - **判定策略的位置（#24）。** 本篇钉死的判定矩阵抽在纯数据 module `SessionRouting`：输入是 `DatagramFact`，输出是有序 `SessionAction` 计划。策略不引用 Netty；`UkcpServerChannel.dispatch` 只解析一次包头、捕获旧会话并执行计划。`smokePolicy` 逐行断言矩阵与丢弃原因，尤其把「先 `Create`、后 `CloseStale`」的顺序变成可变异检查的断言；`smokeRebind` 的七条原路由控制不变，继续用真实 UDP 兜底。
 - **不回退的部分。** 每会话一条 loop 的亲和（ADR-0008 主体）不受影响；本篇只摘掉那张 conv 表和依赖它的一切。
 

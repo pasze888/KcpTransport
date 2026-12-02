@@ -27,9 +27,9 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Everything above the byte-stream channel is reused verbatim: the child pipeline is wired by
  * {@link ConnectionPipeline}, the same module the client path and the smoke test use. The only
- * server-specific part is the handshake listener attached afterwards. Conversation routing by
- * conv is handled by {@link UkcpServerChannel} itself, so there is no per-connection bookkeeping
- * here.
+ * server-specific part is the handshake listener attached afterwards. Routing a datagram to its
+ * session by remote address, and adopting a session number from a first segment, are handled by
+ * {@link UkcpServerChannel} itself, so there is no per-connection bookkeeping here.
  */
 public final class KcpServerListener {
 

@@ -58,6 +58,46 @@ Each vendored file carries the same provenance header and is otherwise changed o
 The vendored kernel is covered by `src/smokeTest/java/smoke/KernelSmoke.java`, which drives the
 state machine over an in-memory wire without any Netty channel.
 
+### Not a divergence, but load-bearing: nothing on the server reclaims a silent session
+
+`Kcp` keeps a `deadLink` field (`IKCP_DEADLINK = 20`) and the check that would act on it —
+`if (segment.xmit >= deadLink) { state = -1; }` — is commented out in the upstream source we
+vendored, not by us. `Ukcp` likewise carries a `timeoutMillis` it never enforces: nothing reads
+`getTimeoutMillis()`, and nothing calls `setTimeoutMillis()`. So the kernel never turns a
+long-unacknowledged session into a closed one; its timer only drives retransmission.
+
+The vanilla `ReadTimeoutHandler` in `ConnectionPipeline` is **not** a working substitute on the
+server, and the reason is subtle. `IdleStateHandler` sets `reading = true` on `channelRead` and only
+clears it (and stamps `lastReadTime`) on `channelReadComplete`; while `reading` is `true` its idle
+task skips the elapsed-time arithmetic entirely, so the timer never runs down. The server child
+pipeline fires `channelRead` but never `channelReadComplete` (`UkcpServerChildChannel.handleReceive`
+calls `fireChannelRead` alone), so the first application message delivered to the pipeline freezes
+the read timeout **permanently**.
+
+Measured on Netty 4.2.16 with `EmbeddedChannel` and the exact `timeout → splitter → flow` order
+`ConnectionPipeline.configure` installs, 30 s timeout:
+
+| child-pipeline traffic | result |
+|---|---|
+| no `channelRead` at all (ACK-only traffic), 45 s | closed |
+| one message that yields no complete frame, 45 s | still open |
+| one complete frame, then 600 s | still open |
+| one message **plus** `channelReadComplete`, 45 s | closed |
+
+The client is different: `UkcpClientUdpChannel.read()` fires `fireChannelReadComplete` on the shared
+`UkcpClientChannel` pipeline after each batch, so `reading` is cleared and the client-side read
+timeout does work — which is what `smokeFailureSemantics` measures
+(`kcp connection gave up after 1991ms`).
+
+Consequence: once a player's session has delivered any application message, nothing in this
+repository ever reclaims it — not the kernel (no dead-link check), not the read timeout (frozen),
+not the child's own timer (it only drives `update`/`flush`). The session and its `Connection` stay
+in the parent's address table. This is a real defect, not a documented trade-off:
+`docs/adr/0009-rollback-session-migration.md` only records that no smoke test pins the 30 s claim,
+not that the claim is false. Fixing it needs one of: firing `fireChannelReadComplete` from the
+child after draining its pending reads, or an explicit idle check against
+`Ukcp#getLastReceiveTime()` on the child's own timer.
+
 ## kcp-netty
 
 - Project: kcp-netty (https://github.com/szhnet/kcp-netty)

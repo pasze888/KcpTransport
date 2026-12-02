@@ -1,6 +1,6 @@
 # 规格：客户端 KCP 连接（地址前缀 opt-in）
 
-状态：已实现（2026-12-02 关闭；tracker = GitHub Issues，见文末链接）。落地证据：`docs/verification/issue-18-kcp-prefix-join.md` 与 CI run 46846110815 的八个冒烟。
+状态：已实现（2026-12-02 关闭；tracker = GitHub Issues，见文末链接）。落地证据：`docs/verification/issue-18-kcp-prefix-join.md` 与 CI run 46846110815 的九个冒烟。
 依赖决策：ADR-0001 内嵌源码、ADR-0002 零适配层、ADR-0003 前缀 opt-in
 词汇：本规格使用 KcpTransport/GLOSSARY.md 的语言（字节流通道／双栈监听／地址前缀／前缀剥离／会话号／单帧上限／快速失败／静默关闭／内嵌）
 
@@ -56,7 +56,7 @@
 
 **大帧诊断排在客户端接线之前**（本期第一个动作）。在同一份冒烟框架里观察超大帧的发送缓冲、远端窗、重传计数停滞在哪一步，产出实机数字后再决定是否调窗口参数；在此之前不动 vendored 层。
 
-**vendored 层的行为分叉保持现状**：死链静默关闭、坏包丢弃，两处已记入第三方声明文档的「Behaviour changes」；重新内嵌时按 marker 对账（架构评审候选 C：每处分叉加可 grep 的单行 marker，并删掉搬运残留的孤儿类）。
+**vendored 层的行为分叉保持现状**：坏包丢弃记在第三方声明文档的「Modifications」第 6 条。旧底座那处「死链静默关闭」随 #16 删除底座一起消失——新内核根本不检测死链（`Kcp.java:1159` 的 `//if (segment.xmit >= deadLink)` 是上游注释掉的），而原版读超时在**服务端**子管道上也不触发（服务端子管道不 `fireChannelReadComplete`，实测见 THIRD-PARTY-NOTICES.md）。所以静默对端的服务端会话无人回收：这是已知缺口，不是我们加的分叉。重新内嵌时按 marker 对账（架构评审候选 C：每处分叉加可 grep 的单行 marker，并删掉搬运残留的孤儿类）。
 
 **许可证改为 MIT**，与内嵌源码一致；第三方声明文档保留并继续列上游版权人。发布链路沿用既有约定（版本坐标真源 gradle.properties、标签整串对账、jar 名同构、发布说明取自变更日志），本期不动 release.yml。
 
@@ -91,5 +91,5 @@
 ## Further Notes
 
 - Tracker 已配好（`/setup-matt-pocock-skills`，2026-10-21）：GitHub Issues 于 `pasze888/KcpTransport`，五个 triage 标签已建。本文件与 issue 同步维护，改动先落本文件再 `gh issue edit` 回写。
-- 已知遗留项（不属于本规格但会影响验收）：变更日志尚不存在；README 仍是 MDK 模板；读接口文档里有一处指向已删除桥接类的幽灵引用；`git check` 之外的两处未提交改动已随首个提交入库。
+- 已知遗留项（不属于本规格但会影响验收）：变更日志尚不存在；~~README 仍是 MDK 模板~~（已重写）；~~读接口文档里有一处指向已删除桥接类的幽灵引用~~（#9 已清，`grep -rn KcpServerListenerBridge src/` 零命中）；~~`git check` 之外的两处未提交改动已随首个提交入库~~（已入库）。2026-12-02 订正：四条里三条已销账，只剩变更日志。
 - 依赖顺序：大帧诊断 → 共享管道配置模块抽取（服务端与客户端同时改，避免复制第二份管道）→ 客户端前缀接线 → 冒烟三类新用例 → 实机进服确认 → 许可证/README。
